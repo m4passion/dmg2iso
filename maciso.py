@@ -5,6 +5,7 @@ import pwd
 import signal
 import subprocess
 import sys
+from time import sleep
 
 ColorRed = "\033[0;31m"
 ColorYellow = "\033[0;33m"
@@ -30,6 +31,12 @@ def WARN(msg: str):
 
 def ERROR(msg: str):
     print(f"{ColorRed}[ERROR] {msg}{ColorReset}", file=sys.stderr)
+
+
+sparse_image = None
+dmg_image = None
+cdr_image = None
+iso_image = None
 
 
 def check_root_privilege():
@@ -72,6 +79,8 @@ def detach_volume_with_installer(installer):
 
 def cleanup_volumes(installer):
     volumes = []
+    if os.path.exists("/Volumes/sparseImage"):
+        volumes.append("/Volumes/sparseImage")
     if os.path.exists("/Volumes/Shared Support"):
         volumes.append("/Volumes/Shared Support")
 
@@ -118,6 +127,9 @@ def run_command(cmd, msg):
         ERROR(f"{msg}")
         ERROR(f"错误命令: {' '.join(e.cmd)}")
         ERROR(f"错误原因: {e.stderr.strip()}")
+        sleep(3)
+        detach_volume()
+        delete_junk_image([sparse_image, dmg_image, cdr_image, iso_image])
         sys.exit(1)
 
 
@@ -130,7 +142,7 @@ def create_sparseimage(installer_name, sparse_image):
     )
 
     installer_size = int(result.stdout.split()[0])
-    sparse_image_size = int(installer_size * 1.15)
+    sparse_image_size = int(installer_size * 1.2)
     INFO(
         f"安装器大小为 {installer_size / 1024 / 1024:.2f} GB，预创建 sparseimage 文件大小为 {sparse_image_size / 1024 / 1024:.2f} GB")
     INFO("开始创建 sparseimage 镜像文件...")
