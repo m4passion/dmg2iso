@@ -2,6 +2,7 @@
 import glob
 import os
 import pwd
+import shutil
 import signal
 import subprocess
 import sys
@@ -100,8 +101,7 @@ def cleanup_volumes(installer):
     if len(volumes) > 0:
         INFO("开始清理挂载卷...")
         for volume in set(volumes):
-            subprocess.run(["hdiutil", "detach", "-force", volume], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
+            run_command(["hdiutil", "detach", "-force", volume],"清理挂载卷时发生错误，请尝试手动清理或重启系统")
         INFO("挂载卷清理完成")
 
 
@@ -132,6 +132,19 @@ def run_command(cmd, msg):
         delete_junk_image([sparse_image, dmg_image, cdr_image, iso_image])
         sys.exit(1)
 
+def check_disk_space(installer_size, sparse_image_size):
+    try:
+        disk = shutil.disk_usage(os.getcwd())
+        free_gb = disk.free / 1_000_000_000
+        required_gb = (installer_size + sparse_image_size) / 1_000_000_000
+        if disk.free < installer_size + sparse_image_size:
+            ERROR(f"磁盘空间不足！")
+            ERROR(f"需要预留空间：{required_gb:.2f} GB")
+            ERROR(f"当前剩余空间：{free_gb:.2f} GB")
+            sys.exit(1)
+    except Exception:
+        ERROR("无法检查磁盘空间剩余空间")
+        sys.exit(1)
 
 def create_sparseimage(installer_name, sparse_image):
     result = subprocess.run(
@@ -141,15 +154,16 @@ def create_sparseimage(installer_name, sparse_image):
         check=True
     )
 
-    installer_size = int(result.stdout.split()[0])
-    sparse_image_size = int(installer_size * 1.2)
-    INFO(
-        f"安装器大小为 {installer_size / 1024 / 1024:.2f} GB，预创建 sparseimage 文件大小为 {sparse_image_size / 1024 / 1024:.2f} GB")
+    installer_size = int(result.stdout.split()[0])* 1024
+    sparse_image_size = int(installer_size * 1.15)
+    # 检查剩余空间
+    check_disk_space(installer_size, sparse_image_size)
+    INFO(f"安装器大小为 {installer_size / 1_000_000_000:.2f} GB，预创建 sparseimage 文件大小为 {sparse_image_size / 1_000_000_000:.2f} GB")
     INFO("开始创建 sparseimage 镜像文件...")
     run_command([
         "hdiutil", "create",
         "-type", "SPARSE",
-        "-size", str(sparse_image_size) + "k",
+        "-size", str(int(sparse_image_size/1024/1024)) + "m",
         "-layout", "SPUD",
         "-fs", "HFS+J",
         "-volname", "sparseImage",
