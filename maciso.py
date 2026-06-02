@@ -155,7 +155,7 @@ def create_sparseimage(installer_name, sparse_image):
     )
 
     installer_size = int(result.stdout.split()[0])* 1024
-    sparse_image_size = int(installer_size * 1.15)
+    sparse_image_size = int(installer_size * 1.2)
     # 检查剩余空间
     check_disk_space(installer_size, sparse_image_size)
     INFO(f"安装器大小为 {installer_size / 1_000_000_000:.2f} GB，预创建 sparseimage 文件大小为 {sparse_image_size / 1_000_000_000:.2f} GB")
@@ -174,8 +174,7 @@ def create_sparseimage(installer_name, sparse_image):
 
 def create_install_media_to_sparseimage(installer, sparse_image):
     INFO("开始挂载 sparseimage 镜像文件...")
-    run_command(["hdiutil", "attach", sparse_image, "-mountpoint", "/Volumes/sparseImage", "-nobrowse"],
-                "挂载 sparseimage 镜像文件失败")
+    run_command(["hdiutil", "attach", sparse_image, "-mountpoint", "/Volumes/sparseImage", "-nobrowse"],"挂载 sparseimage 镜像文件失败")
     INFO("挂载 sparseimage 镜像文件成功")
     createinstallmedia = os.path.join(installer, "Contents/Resources/createinstallmedia")
     if not os.path.exists(createinstallmedia):
@@ -192,22 +191,20 @@ def create_install_media_to_sparseimage(installer, sparse_image):
 
 def convert_sparseimage_to_dmg(sparse_image, dmg_image):
     INFO("正在转换并压缩为 dmg 镜像文件...")
+    run_command(["hdiutil", "compact", sparse_image], "收缩稀疏镜像时发生错误")
+    run_command(["hdiutil", "resize", "-sectors", "min", sparse_image], "resize收缩分区失败")
     run_command(["hdiutil", "convert", sparse_image, "-format", "UDZO", "-o", dmg_image],
                 "转换镜像文件为dmg时发生错误")
     os.remove(sparse_image)
     SUCCESS("成功转换 dmg 镜像文件: " + str(os.path.basename(dmg_image)))
 
 
-def convert_dmg_to_iso(input_dmg, cdr_image, iso_path):
+def convert_dmg_to_iso(dmg_image, cdr_image, iso_image):
     INFO("正在转换并压缩为 iso 镜像文件...")
-    run_command([
-        "hdiutil", "convert", input_dmg,
-        "-format", "UDTO",
-        "-o", cdr_image
-    ], "转换镜像文件为iso时发生错误")
+    run_command(["hdiutil", "convert", dmg_image,"-format", "UDTO","-o", cdr_image], "转换镜像文件为iso时发生错误")
     try:
-        os.rename(cdr_image, iso_path)
-        SUCCESS(f"成功转换 iso 镜像文件: " + str(os.path.basename(iso_path)))
+        os.rename(cdr_image, iso_image)
+        SUCCESS(f"成功转换 iso 镜像文件: " + str(os.path.basename(iso_image)))
     except Exception:
         WARN("重命名 cdr 文件为 iso 文件时发生错误，请尝试手动重命名。")
         SUCCESS("成功转换 cdr 镜像文件: " + str(os.path.basename(cdr_image)))
