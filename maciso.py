@@ -3,6 +3,7 @@ import argparse
 import glob
 import os
 import pwd
+import re
 import shutil
 import signal
 import subprocess
@@ -41,6 +42,7 @@ cdr_image = None
 iso_image = None
 generate_dmg = False
 dmg_image = None
+sparse_image_size: int = 0
 
 
 def check_root_privilege():
@@ -103,6 +105,7 @@ def cleanup_volumes(installer):
 
     if len(volumes) > 0:
         INFO("开始清理挂载卷...")
+        sleep(3)
         for volume in set(volumes):
             run_command(["hdiutil", "detach", "-force", volume], "清理挂载卷时发生错误，请尝试手动清理或重启系统")
         INFO("挂载卷清理完成")
@@ -132,7 +135,7 @@ def run_command(cmd, msg):
         ERROR(f"错误原因: {e.stderr.strip()}")
         sleep(3)
         detach_volume()
-        delete_junk_image([sparse_image, dmg_image, cdr_image, iso_image])
+        delete_junk_image()
         sys.exit(1)
 
 
@@ -163,7 +166,8 @@ def create_sparseimage(installer_name, sparse_image):
     )
 
     installer_size = int(result.stdout.split()[0]) * 1024
-    sparse_image_size = int(installer_size * 1.2)
+    global sparse_image_size
+    sparse_image_size = int(installer_size * 1.15)
     # 检查剩余空间
     check_disk_space(installer_size, sparse_image_size)
     INFO(
@@ -181,22 +185,73 @@ def create_sparseimage(installer_name, sparse_image):
     INFO("创建 sparseimage 镜像文件成功")
 
 
-def create_install_media_to_sparseimage(installer, sparse_image):
-    INFO("开始挂载 sparseimage 镜像文件...")
-    run_command(["hdiutil", "attach", sparse_image, "-mountpoint", "/Volumes/sparseimage", "-nobrowse"],
-                "挂载 sparseimage 镜像文件失败")
-    INFO("挂载 sparseimage 镜像文件成功")
-    createinstallmedia = os.path.join(installer, "Contents/Resources/createinstallmedia")
-    if not os.path.exists(createinstallmedia):
-        ERROR(f"无法找到 createinstallmedia 工具，工具路径：{createinstallmedia}")
+def get_new_sparse_image_size(error_msg):
+    match = re.search(r"An additional\s+([\d.]+)\s*(KB|MB|GB)", error_msg)
+    if match:
+        value = float(match.group(1))
+        unit = match.group(2)
+        if unit == "KB":
+            needed = int(value * 1000)
+        elif unit == "MB":
+            needed = int(value * 1000 * 1000)
+        elif unit == "GB":
+            needed = int(value * 1000 * 1000 * 1000)
+        else:
+            needed = 0
+    else:
+        needed = 0
+    if needed == 0:
+        ERROR("解析额外容量需求时失败，退出")
+        detach_volume()
+        delete_junk_image()
         sys.exit(1)
-    PRINT("========================================")
-    PRINT("开始写入安装文件（耗时较长，请耐心等待）")
-    PRINT("========================================")
-    run_command([createinstallmedia, "--volume", "/Volumes/sparseimage", "--nointeraction"],
-                "写入安装器文件到 sparseimage 镜像文件失败")
-    INFO("成功写入安装文件到 sparseimage 镜像文件")
-    detach_volume_with_installer(installer)
+    new_sparse_image_size = sparse_image_size + needed
+    return new_sparse_image_size
+
+
+def create_install_media_to_sparseimage(installer, sparse_image):
+    try:
+        INFO("开始挂载 sparseimage 镜像文件...")
+        run_command(["hdiutil", "attach", sparse_image, "-mountpoint", "/Volumes/sparseimage", "-nobrowse"],
+                    "挂载 sparseimage 镜像文件失败")
+        INFO("挂载 sparseimage 镜像文件成功")
+        createinstallmedia = os.path.join(installer, "Contents/Resources/createinstallmedia")
+        if not os.path.exists(createinstallmedia):
+            ERROR(f"无法找到 createinstallmedia 工具，工具路径：{createinstallmedia}")
+            sys.exit(1)
+        PRINT("========================================")
+        PRINT("开始写入安装文件（耗时较长，请耐心等待）")
+        PRINT("========================================")
+        subprocess.run(
+            [createinstallmedia, "--volume", "/Volumes/sparseimage", "--nointeraction"],
+            check=True,
+            stdout=sys.stdout,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        INFO("成功写入安装文件到 sparseimage 镜像文件")
+        detach_volume_with_installer(installer)
+    except subprocess.CalledProcessError as e:
+        WARN("sparseimage 镜像文件初始容量不足，开始尝试调整容量")
+        WARN(f"错误提示: {e.stderr.strip()}")
+        detach_volume()
+        error_msg = e.stderr.strip()
+        if "/Volumes/sparseimage is not large enough for install media" in error_msg:
+            new_sparse_image_size = get_new_sparse_image_size(error_msg)
+            run_command(
+                ["hdiutil", "resize", "-size", f"{new_sparse_image_size / 1024 / 1024 + 10}m", f"{sparse_image}"],
+                "扩容 sparseimage 镜像文件失败")
+            INFO(
+                f"sparseimage 镜像文件扩容完成，最新容量为 {new_sparse_image_size / 1_000_000_000:.2f} GB，重新尝试写入")
+            create_install_media_to_sparseimage(installer, sparse_image)
+        else:
+            ERROR("写入安装文件到 sparseimage 镜像文件失败")
+            ERROR(f"错误命令: {' '.join(e.cmd)}")
+            ERROR(f"错误原因: {e.stderr.strip()}")
+            sleep(3)
+            detach_volume()
+            delete_junk_image()
+            sys.exit(1)
 
 
 def convert_sparseimage_to_iso(sparse_image, cdr_image, iso_image):
