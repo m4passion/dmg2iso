@@ -20,21 +20,29 @@ Install macOS *.app
         ↓
  createinstallmedia
         ↓
-   Sparse Image
-        ↓
-       DMG
+   sparseimage
         ↓
        ISO
+        ↓
+    DMG（可选生成）
 ```
+## ISO 镜像文件
 
-生成的 ISO 镜像可用于：
+ISO 为主要产物，用于通用启动与虚拟化环境兼容：
 
 * VMware
 * VirtualBox
 * UTM
-* Parallels Desktop
 * QEMU/KVM
 * 其他支持 ISO 启动的虚拟化环境
+
+## DMG 镜像文件
+
+DMG 为 macOS 原生磁盘镜像格式，主要用于：
+
+* Finder 挂载与分发
+* macOS 环境下使用
+* 备份与归档用途
 
 ---
 
@@ -91,18 +99,23 @@ https://ipsw.me
 sudo python3 maciso.py
 ```
 
-程序会自动检测系统中的 macOS 安装程序并提示选择
+程序会自动检测系统中的 macOS 安装程序，根据提示信息操作即可完成生成
 
+如需生成 DMG 镜像文件可执行：
+
+```bash
+sudo python3 maciso.py --export-dmg
+```
 ---
 
 ## 2. 等待镜像生成
 
 工具将自动完成以下步骤：
 
-1. 创建临时 Sparse Image
-2. 写入 macOS 安装介质
-3. 转换为压缩 DMG
-4. 生成可启动 ISO
+1. 创建 sparseimage 镜像文件
+2. 挂载镜像文件并写入 macOS 安装文件
+3. 压缩 sparseimage 镜像文件并转换为 ISO 镜像文件
+4. 可选转换为 DMG 镜像文件
 
 整个过程可能持续数分钟，具体取决于：
 
@@ -114,30 +127,21 @@ sudo python3 maciso.py
 
 ## 3. 输出文件
 
-生成完成后，文件位于：
-
-```text
-mac-installer-iso/
-```
+转换完成后，镜像文件存储于脚本文件同级目录
 
 示例：
 
 ```text
-mac-installer-iso/
+├── maciso.py
 ├── Install macOS Sequoia.dmg
 └── Install macOS Sequoia.iso
 ```
-
-说明：
-
-* DMG 文件适用于 macOS 环境
-* ISO 文件适用于支持 EFI 启动的虚拟机环境，或用于制作可启动安装介质
 
 ---
 
 # 五、压缩 ISO（可选）
 
-由于 ISO 文件本身不具备 DMG 的压缩能力，因此其体积通常大于对应的 DMG 文件
+由于 ISO 文件本身不具备 DMG 的压缩能力，因此其体积通常较大
 
 如果需要用于网络传输或分发，建议使用：
 
@@ -158,9 +162,9 @@ mac-installer-iso/
 镜像生成过程中会同时存在：
 
 * 安装程序
-* 临时 Sparse Image
-* DMG 文件
-* ISO 文件
+* sparseimage
+* ISO 镜像文件
+* DMG 镜像文件（根据命令行选项）
 
 以 macOS Sequoia 为例：
 

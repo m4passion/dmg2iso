@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import glob
 import os
 import pwd
@@ -34,10 +35,12 @@ def ERROR(msg: str):
     print(f"{ColorRed}[ERROR] {msg}{ColorReset}", file=sys.stderr)
 
 
+installer = None
 sparse_image = None
-dmg_image = None
 cdr_image = None
 iso_image = None
+generate_dmg = False
+dmg_image = None
 
 
 def check_root_privilege():
@@ -101,14 +104,14 @@ def cleanup_volumes(installer):
     if len(volumes) > 0:
         INFO("开始清理挂载卷...")
         for volume in set(volumes):
-            run_command(["hdiutil", "detach", "-force", volume],"清理挂载卷时发生错误，请尝试手动清理或重启系统")
+            run_command(["hdiutil", "detach", "-force", volume], "清理挂载卷时发生错误，请尝试手动清理或重启系统")
         INFO("挂载卷清理完成")
 
 
-def delete_junk_image(paths):
-    for p in paths:
+def delete_junk_image():
+    for p in [sparse_image, dmg_image, iso_image]:
         try:
-            if os.path.exists(p):
+            if p and os.path.exists(p):
                 os.remove(p)
         except Exception:
             pass
@@ -132,11 +135,15 @@ def run_command(cmd, msg):
         delete_junk_image([sparse_image, dmg_image, cdr_image, iso_image])
         sys.exit(1)
 
+
 def check_disk_space(installer_size, sparse_image_size):
     try:
         disk = shutil.disk_usage(os.getcwd())
         free_gb = disk.free / 1_000_000_000
-        required_gb = (installer_size + sparse_image_size) / 1_000_000_000
+        if generate_dmg:
+            required_gb = (installer_size * 2 + sparse_image_size) / 1_000_000_000
+        else:
+            required_gb = (installer_size + sparse_image_size) / 1_000_000_000
         if disk.free < installer_size + sparse_image_size:
             ERROR(f"磁盘空间不足！")
             ERROR(f"需要预留空间：{required_gb:.2f} GB")
@@ -146,6 +153,7 @@ def check_disk_space(installer_size, sparse_image_size):
         ERROR("无法检查磁盘空间剩余空间")
         sys.exit(1)
 
+
 def create_sparseimage(installer_name, sparse_image):
     result = subprocess.run(
         ["du", "-sk", installer_name],
@@ -154,19 +162,20 @@ def create_sparseimage(installer_name, sparse_image):
         check=True
     )
 
-    installer_size = int(result.stdout.split()[0])* 1024
+    installer_size = int(result.stdout.split()[0]) * 1024
     sparse_image_size = int(installer_size * 1.2)
     # 检查剩余空间
     check_disk_space(installer_size, sparse_image_size)
-    INFO(f"安装器大小为 {installer_size / 1_000_000_000:.2f} GB，预创建 sparseimage 文件大小为 {sparse_image_size / 1_000_000_000:.2f} GB")
+    INFO(
+        f"安装器大小为 {installer_size / 1_000_000_000:.2f} GB，预创建 sparseimage 镜像文件大小为 {sparse_image_size / 1_000_000_000:.2f} GB")
     INFO("开始创建 sparseimage 镜像文件...")
     run_command([
         "hdiutil", "create",
         "-type", "SPARSE",
-        "-size", str(int(sparse_image_size/1024/1024)) + "m",
+        "-size", str(int(sparse_image_size / 1024 / 1024)) + "m",
         "-layout", "SPUD",
         "-fs", "HFS+J",
-        "-volname", "sparseImage",
+        "-volname", "sparseimage",
         "-o", sparse_image
     ], "创建 sparseimage 镜像文件失败")
     INFO("创建 sparseimage 镜像文件成功")
@@ -174,7 +183,8 @@ def create_sparseimage(installer_name, sparse_image):
 
 def create_install_media_to_sparseimage(installer, sparse_image):
     INFO("开始挂载 sparseimage 镜像文件...")
-    run_command(["hdiutil", "attach", sparse_image, "-mountpoint", "/Volumes/sparseImage", "-nobrowse"],"挂载 sparseimage 镜像文件失败")
+    run_command(["hdiutil", "attach", sparse_image, "-mountpoint", "/Volumes/sparseimage", "-nobrowse"],
+                "挂载 sparseimage 镜像文件失败")
     INFO("挂载 sparseimage 镜像文件成功")
     createinstallmedia = os.path.join(installer, "Contents/Resources/createinstallmedia")
     if not os.path.exists(createinstallmedia):
@@ -183,31 +193,26 @@ def create_install_media_to_sparseimage(installer, sparse_image):
     PRINT("========================================")
     PRINT("开始写入安装文件（耗时较长，请耐心等待）")
     PRINT("========================================")
-    run_command([createinstallmedia, "--volume", "/Volumes/sparseImage", "--nointeraction"],
-                "写入安装器文件到镜像文件失败")
-    INFO("成功写入安装器文件到镜像文件中")
+    run_command([createinstallmedia, "--volume", "/Volumes/sparseimage", "--nointeraction"],
+                "写入安装器文件到 sparseimage 镜像文件失败")
+    INFO("成功写入安装文件到 sparseimage 镜像文件")
     detach_volume_with_installer(installer)
 
 
+def convert_sparseimage_to_iso(sparse_image, cdr_image, iso_image):
+    INFO("正在转换 sparseimage 镜像文件并压缩为 ISO 镜像文件...")
+    run_command(["hdiutil", "compact", sparse_image], "压缩 sparseimage 镜像文件时发生错误")
+    run_command(["hdiutil", "resize", "-sectors", "min", sparse_image], "压缩 sparseimage 镜像文件时发生错误")
+    run_command(["hdiutil", "convert", sparse_image, "-format", "UDTO", "-o", cdr_image],
+                "转换 sparseimage 镜像文件为 CDR 时发生错误")
+    os.rename(cdr_image, iso_image)
+    SUCCESS("成功转换 sparseimage 镜像文件并压缩为 ISO 镜像文件")
+
+
 def convert_sparseimage_to_dmg(sparse_image, dmg_image):
-    INFO("正在转换并压缩为 dmg 镜像文件...")
-    run_command(["hdiutil", "compact", sparse_image], "收缩稀疏镜像时发生错误")
-    run_command(["hdiutil", "resize", "-sectors", "min", sparse_image], "resize收缩分区失败")
-    run_command(["hdiutil", "convert", sparse_image, "-format", "UDZO", "-o", dmg_image],
-                "转换镜像文件为dmg时发生错误")
-    os.remove(sparse_image)
-    SUCCESS("成功转换 dmg 镜像文件: " + str(os.path.basename(dmg_image)))
-
-
-def convert_dmg_to_iso(dmg_image, cdr_image, iso_image):
-    INFO("正在转换并压缩为 iso 镜像文件...")
-    run_command(["hdiutil", "convert", dmg_image,"-format", "UDTO","-o", cdr_image], "转换镜像文件为iso时发生错误")
-    try:
-        os.rename(cdr_image, iso_image)
-        SUCCESS(f"成功转换 iso 镜像文件: " + str(os.path.basename(iso_image)))
-    except Exception:
-        WARN("重命名 cdr 文件为 iso 文件时发生错误，请尝试手动重命名。")
-        SUCCESS("成功转换 cdr 镜像文件: " + str(os.path.basename(cdr_image)))
+    INFO("正在转换 sparseimage 镜像文件并压缩为 DMG 镜像文件...")
+    run_command(["hdiutil", "convert", sparse_image, "-format", "UDZO", "-o", dmg_image], "转换镜像文件为dmg时发生错误")
+    SUCCESS("成功转换 sparseimage 镜像文件并压缩为 DMG 镜像文件")
 
 
 def handle_interrupt(signum, frame):
@@ -215,10 +220,12 @@ def handle_interrupt(signum, frame):
 
 
 signal.signal(signal.SIGINT, handle_interrupt)
-
+parser = argparse.ArgumentParser(description="macOS 可启动 ISO 镜像镜像制作工具")
+parser.add_argument("--export-dmg", action="store_true", help="生成 DMG 镜像文件")
 if __name__ == "__main__":
+    args = parser.parse_args()
     PRINT("========================================")
-    PRINT("   macOS 可启动 iso 镜像镜像制作工具      ")
+    PRINT("   macOS 可启动 ISO 镜像镜像制作工具      ")
     PRINT("========================================")
     check_root_privilege()
     # 获取所有的安装器文件
@@ -226,55 +233,60 @@ if __name__ == "__main__":
     # 选择要进行转换的安装器
     installer = choose_installer(installer_list)
     installer_name = os.path.basename(installer).replace(".app", "")
-    # 创建工作目录
-    output_dir = os.path.join(os.getcwd(), "maciso")
-    os.makedirs(output_dir, exist_ok=True)
+    # 定义工作目录
+    output_dir = os.getcwd()
     # 定义文件信息
     sparse_image = os.path.join(output_dir, installer_name + ".sparseimage")
-    dmg_image = os.path.join(output_dir, installer_name + ".dmg")
     cdr_image = os.path.join(output_dir, installer_name + ".cdr")
     iso_image = os.path.join(output_dir, installer_name + ".iso")
+    # 检查是否生成 dmg 镜像文件
+    if args.export_dmg:
+        generate_dmg = True
+        dmg_image = os.path.join(output_dir, installer_name + ".dmg")
 
     try:
         # 卸载所有已经挂载的镜像文件
         detach_volume()
         # 清理残余镜像文件
-        delete_junk_image([sparse_image, dmg_image, iso_image])
+        delete_junk_image()
         # 创建 sparseimage 镜像文件
         create_sparseimage(installer, sparse_image)
         # 把安装器写入到 sparseimage 镜像中
         create_install_media_to_sparseimage(installer, sparse_image)
-        # 转换 sparseImage 并压缩为 dmg
-        convert_sparseimage_to_dmg(sparse_image, dmg_image)
-        # 转换 dmg 为 iso
-        convert_dmg_to_iso(dmg_image, cdr_image, iso_image)
+        # 生成镜像文件
+        # 转换 sparseimage 为 ISO
+        convert_sparseimage_to_iso(sparse_image, cdr_image, iso_image)
+        if generate_dmg:
+            # 转换 sparseimage 并压缩为 DMG
+            convert_sparseimage_to_dmg(sparse_image, dmg_image)
+        os.remove(sparse_image)
         # 修改文件权限便于修改文件
         sudo_user = os.environ.get("SUDO_USER")
         if sudo_user:
             uid = pwd.getpwnam(sudo_user).pw_uid
             gid = pwd.getpwnam(sudo_user).pw_gid
-            os.chown(output_dir, uid, gid)
-            os.chmod(output_dir, 0o755)
-            if os.path.exists(iso_image):
-                os.chown(iso_image, uid, gid)
-                os.chmod(iso_image, 0o644)
-            if os.path.exists(dmg_image):
+            os.chown(iso_image, uid, gid)
+            os.chmod(iso_image, 0o644)
+            PRINT("========================================")
+            SUCCESS("macOS 可启动 ISO 镜像制作完成")
+            SUCCESS(f"文件路径为：{iso_image}")
+            PRINT("========================================")
+            if dmg_image and os.path.exists(dmg_image):
                 os.chown(dmg_image, uid, gid)
                 os.chmod(dmg_image, 0o644)
-        PRINT("========================================")
-        SUCCESS("macOS 可启动 iso 镜像制作完成")
-        SUCCESS(f"文件路径为：{iso_image}")
-        PRINT("========================================")
+                SUCCESS("DMG 镜像制作完成")
+                SUCCESS(f"文件路径为：{dmg_image}")
+                PRINT("========================================")
     except KeyboardInterrupt:
-        WARN("检测到用户主动停止运行 (Ctrl+C)，开始清理本次未完成转换流程的所有文件...")
+        WARN("检测到用户主动停止运行 (Ctrl+C)，正在清理本次转换中生成的所有文件...")
         detach_volume()
-        delete_junk_image([sparse_image, dmg_image, iso_image])
+        delete_junk_image()
         INFO("文件已清理，退出")
         sys.exit(1)
     except Exception as e:
         ERROR(f"发生未知错误: {e}")
-        INFO("开始清理本次未完成转换流程的所有文件...")
+        INFO("正在清理本次转换中生成的所有文件...")
         detach_volume()
-        delete_junk_image([sparse_image, dmg_image, iso_image])
+        delete_junk_image()
         INFO("文件已清理，退出")
         sys.exit(1)
